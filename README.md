@@ -8,9 +8,9 @@ who may log in. That's all of it.
 
 yescrypt is a way to hash passwords that costs an attacker memory as well as time. Alexander Peslyak wrote it, starting
 from the scrypt of Colin Percival, and Debian uses it for its passwords. This is part of their yescrypt 1.1.0, moved to
-Rust: the plain reference code, without its ROM, and the code that reads settings and writes hashes as text. Their
-notices and terms are in [LICENSE](LICENSE), and anybody who passes the program on has to pass that file on with it.
-Thank you, Colin and Alexander.
+Rust: the plain reference code, without its ROM, the inner loop of the optimized code for x86-64, and the code that
+reads settings and writes hashes as text. Their notices and terms are in [LICENSE](LICENSE), and anybody who passes the
+program on has to pass that file on with it. Thank you, Colin and Alexander.
 
 SHA-256, HMAC, and PBKDF2, which yescrypt needs, are not ports. They follow FIPS 180-4, FIPS 198-1, and RFC 8018.
 
@@ -76,8 +76,9 @@ The limits are 1 GiB for yescrypt's large table, 64 MiB for everything beside it
 highest cost that `mkpasswd` takes, 11, needs just that 1 GiB, and mixes 1.3 GiB. The program checks them before it gets
 any memory for the work. The program itself and the password are not in these numbers. The count of mixed blocks is that
 of the main hash: filling the S-boxes, and the smaller hash that comes first when the setting is large, mix less than 64
-MiB more. The program has no ROM and no upgraded hashes, and it refuses settings that ask for those. If the caller goes
-away while it works, it notices and ends.
+MiB more. A large table also reserves 2 MiB of addresses that it doesn't use, so that it can start where a huge page
+does. They take no memory, but a limit such as `ulimit -v` counts them. The program has no ROM and no upgraded hashes,
+and it refuses settings that ask for those. If the caller goes away while it works, it notices and ends.
 
 ## What it does with secrets
 
@@ -88,8 +89,11 @@ compiler leaves in registers and on the stack, and it doesn't lock its memory, s
 still write some of it to swap. And like yescrypt itself, it reads its tables at places that depend on the password,
 which another program on the same processor may be able to measure.
 
-Three calls to the system have no safe version in Rust's standard library, and neither does a call that the compiler may
-not skip, which the wiping needs. That unsafe code is in `src/sys.rs`, and the compiler refuses it anywhere else.
+Four calls to the system have no safe version in Rust's standard library. Neither does a call that the compiler may not
+skip, which the wiping needs, nor a request for zeroed memory that can be told no. That unsafe code is in `src/sys.rs`.
+The inner loop is in machine code for ARM64 and x86-64, for its speed, and that is in `src/fast.rs`. The compiler
+refuses unsafe code anywhere else. Other processors use the same loop in Rust, and a test runs both on 6,000 random
+states and compares every byte.
 
 ## How it was checked
 
@@ -103,19 +107,30 @@ On December 28, 2026, in Debian 13 on an ARM Mac, against Debian's `mkpasswd` an
   88,866 that `crypt(3)` was asked about, both refused 63,535, and made the same hash for the 25,331 that still meant
   something. This program refused the rest, and `crypt(3)` was not asked: 4,649 no longer started with `$y$`, and 167
   ask for more than the limits here.
-- For what `crypt(3)` doesn't take, passwords of up to 1 MiB with zero bytes in them, the original's reference code gave
-  the same 132 hashes.
-- While the program worked, the password was not in its memory.
-- The static and the dynamic program for ARM went through this on Linux, though the dynamic one without the damaged
-  settings. So did the static one for Intel, in emulation. The tests ran on macOS on ARM. For FreeBSD the program was
-  built, but not run.
-- With the most lanes that the limits take in a setting of the usual kind, 5,405, it asked for the memory that its manual
-  page says, and no more. When any one of its large buffers was refused, it ended with status 1.
+- The static program for ARM went through this on Linux, and so did the one for Intel, in emulation. The tests ran on
+  macOS on ARM. For FreeBSD the program was compiled, but not run.
+- With less and less memory, down to almost none, it either made the right hash or ended with status 1. That was at
+  costs 5 and 11, and with 5,405 lanes, the most that the limits take in a setting of the usual kind.
 
-At Debian's usual cost, 5, it took 13.6 ms and 16.3 MiB, and a C program that calls `crypt(3)` took 12.9 ms and 17.2
-MiB. Those are the medians of 201 runs of each, in turns. At cost 11 it took 792 ms and the C program 710 ms, over 15
-runs, and both took 1 GiB. The original's reference code is meant to be read and not to be fast, and it took about four
-times as long.
+An earlier version, before the machine code, made the same 132 hashes as the original's reference code for what
+`crypt(3)` doesn't take: passwords of up to 1 MiB with zero bytes in them. The password was not in its memory while it
+worked. The code that handles the password hasn't changed since.
+
+These are the times, next to a C program that calls Debian's `crypt(3)`. Each is the median of many runs of one hash,
+the two programs in turns:
+
+| | Cost | This program | `crypt(3)` | Runs of each |
+| --- | --- | --- | --- | --- |
+| ARM Mac (M5 Max), Debian 13 | 5 | 13.1 ms | 15.1 ms | 80 |
+| | 11 | 849 ms | 1,007 ms | 14 |
+| Intel Core i3-8100, Breenix | 5 | 13.9 ms | 13.3 ms | 40 |
+| | 11 | 863 ms | 854 ms | 10 |
+
+So it takes 13 to 16 percent less time on ARM, and 1 to 4 percent more on Intel. What it loses there is the wiping of
+the large table, which takes 1 ms at cost 5: without that, it would be ahead on Intel too. The Mac was busy with other
+work, so go by the difference there and not by the times. Breenix is my own operating system. It couldn't load Debian's
+shared libraries, so the C program for it has Debian's libcrypt built in. Both programs take about the same memory, 17
+MiB at cost 5 and 1 GiB at cost 11.
 
 `cargo test` runs without Debian. It uses 11 of the hashes, which are in `tests/hashes` with their passwords. They were
 made for this, and they open nothing. To do the big check again, on Linux with `mkpasswd` and Python 3:

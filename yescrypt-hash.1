@@ -77,6 +77,8 @@ Filling the S-boxes, and the smaller hash that comes before the main one when
 the setting is large, mix less than 64 MiB more.
 .Pp
 The program itself and the password are not in these numbers.
+A large table also reserves 2 MiB of addresses that it does not use.
+They take no memory, but a limit on the size of a process counts them.
 The highest cost for which
 .Xr crypt 3
 makes a setting needs 1 GiB for the table, and mixes 1.3 GiB.

@@ -38,8 +38,11 @@
 //! The original works on words of 32 bits. This works on pairs of them, the first in the low half,
 //! because the multiplications take them so.
 
-use crate::secret::Secret;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+use crate::fast;
+use crate::secret::{Plain, Secret, Wipe};
 use crate::sha256::{hmac, pbkdf2, sha256, DIGEST};
+use crate::sys::{pieces, will_fill, zeros};
 use std::collections::TryReserveError;
 
 pub const HASH: usize = 32;
@@ -214,21 +217,81 @@ pub fn yescrypt(
 /// The memory, which both hashes use when there is one before the main one.
 struct Work<'a> {
     b: Secret<Vec<u8>>,
-    v: Secret<Vec<Piece>>,
+    v: Secret<Table>,
     x: Secret<Vec<Piece>>,
     y: Secret<Vec<Piece>>,
     sboxes: Secret<Vec<[Sbox; 3]>>,
     go_on: &'a dyn Fn() -> bool,
 }
 
-/// Half of the smallest block: 64 bytes, as `load` arranges them.
-type Piece = [u64; 8];
+/// Half of the smallest block: four pairs of numbers, which `load` arranges. A cache line has just
+/// one piece.
+#[derive(Clone, Copy)]
+#[repr(C, align(64))]
+pub struct Piece([u64; 8]);
 
-/// One table of S-boxes: 256 pairs of 64 bits.
-type Sbox = [[u64; 2]; 256];
+/// One table of S-boxes: 256 pairs of numbers.
+#[derive(Clone, Copy)]
+#[repr(C, align(64))]
+pub struct Sbox([u64; 512]);
+
+impl Plain for Piece {
+    const ZERO: Self = Piece([0; 8]);
+}
+
+impl Plain for Sbox {
+    const ZERO: Self = Sbox([0; 512]);
+}
 
 /// The bytes of the S-boxes of one lane.
-const SBOXES: usize = 3 * 256 * 16;
+const SBOXES: usize = 3 * size_of::<Sbox>();
+
+/// V. A large one starts where a huge page of the system can start, so that a few of those hold it.
+struct Table {
+    memory: Vec<u64>,
+    /// The numbers before the first piece, and those of the pieces. Nobody touches the others, so
+    /// they take no memory.
+    skip: usize,
+    used: usize,
+}
+
+/// The size of a huge page of x86-64, and of ARM64 where the small ones have 4 KiB.
+const HUGE_PAGE: usize = 2 << 20;
+
+impl Table {
+    /// So many pieces of zeros, or None if there is no memory for them.
+    fn new(pieces: usize) -> Option<Self> {
+        let used = 8 * pieces;
+        let align = if 8 * used < HUGE_PAGE {
+            size_of::<Piece>()
+        } else {
+            HUGE_PAGE
+        };
+        let memory = zeros(used + align / 8)?;
+        let skip = memory.as_ptr().cast::<u8>().align_offset(align) / 8;
+        Some(Table { memory, skip, used })
+    }
+
+    fn pieces(&mut self) -> &mut [Piece] {
+        pieces(&mut self.memory[self.skip..][..self.used])
+    }
+}
+
+impl Wipe for Table {
+    fn wipe(&mut self) {
+        self.memory[self.skip..][..self.used].wipe();
+    }
+}
+
+/// Where a table of so many pairs has the first number (0) or the second one (1) of a pair. The
+/// code in fast.rs wants pairs, or all the first numbers and then all the second ones.
+const fn place(pairs: usize, pair: usize, number: usize) -> usize {
+    if cfg!(target_arch = "aarch64") {
+        number * pairs + pair
+    } else {
+        pair * 2 + number
+    }
+}
 
 impl<'a> Work<'a> {
     fn new(parameters: &Parameters, go_on: &'a dyn Fn() -> bool) -> Result<Self, Stop> {
@@ -236,7 +299,7 @@ impl<'a> Work<'a> {
         let (r, p) = (r as usize, p as usize);
         let lanes = if mode == Mode::ReadWrite { p } else { 0 };
         Ok(Work {
-            v: Secret::zeros(2 * r * n as usize)?,
+            v: Secret(Table::new(2 * r * n as usize).ok_or(Stop::NoMemory)?),
             b: Secret::zeros(128 * r * p)?,
             x: Secret::zeros(2 * r)?,
             y: Secret::zeros(2 * r)?,
@@ -267,7 +330,7 @@ impl<'a> Work<'a> {
     /// SMix as scrypt has it: the lanes use all of V, one after another.
     fn smix_each_lane(&mut self, parameters: &Parameters) -> Result<(), Stop> {
         let steps = parameters.loops().all;
-        let (x, y, v) = (&mut *self.x, &mut *self.y, &mut *self.v);
+        let (x, y, v) = (&mut *self.x, &mut *self.y, self.v.pieces());
         for b in self.b.chunks_exact_mut(128 * parameters.r as usize) {
             load(x, b);
             smix1(x, v, false, &mut Salsa8, self.go_on)?;
@@ -284,7 +347,7 @@ impl<'a> Work<'a> {
         let loops = parameters.loops();
         let (x, y) = (&mut *self.x, &mut *self.y);
         // The first of two hashes takes only the start of V.
-        let v = &mut self.v[..2 * r * n];
+        let v = &mut self.v.pieces()[..2 * r * n];
         // Where the part of a lane starts, and its blocks. The last one takes what division left
         // over.
         let part = |lane: usize| {
@@ -329,13 +392,19 @@ impl<'a> Work<'a> {
 
 /// Fills a lane's S-boxes from the first 128 bytes of its part of B, and changes those.
 fn fill_sboxes(b: &mut [u8], tables: &mut [Sbox; 3], go_on: &dyn Fn() -> bool) -> Result<(), Stop> {
-    let mut x = Secret([[0; 8]; 2]);
-    let mut v = Secret([[0; 8]; SBOXES / 64]);
+    let mut x = Secret([Piece::ZERO; 2]);
+    let mut v = Secret([Piece::ZERO; SBOXES / 64]);
     load(&mut *x, b);
     smix1(&mut *x, &mut *v, false, &mut Salsa8, go_on)?;
     store(b, &*x);
-    let pairs = tables.as_flattened_mut();
-    pairs.copy_from_slice(v.as_flattened().as_chunks().0);
+    for (i, piece) in v.iter().enumerate() {
+        for pair in 0..4 {
+            let to = (4 * i + pair) % 256;
+            for number in 0..2 {
+                tables[i / 64].0[place(256, to, number)] = piece.0[place(4, pair, number)];
+            }
+        }
+    }
     Ok(())
 }
 
@@ -355,6 +424,9 @@ fn smix1(
     for i in 0..blocks {
         if i % pause == 0 && !go_on() {
             return Err(Stop::NobodyReads);
+        }
+        if i % pause == 0 {
+            will_fill(&mut v[i * size..blocks.min(i + pause) * size]);
         }
         let (before, rest) = v.split_at_mut(i * size);
         let (from, after) = rest.split_at_mut(size);
@@ -419,8 +491,8 @@ fn p2floor(x: usize) -> usize {
 
 /// The first 64 bits of the last 64 bytes, before `load` spread them.
 fn integerify(block: &[Piece]) -> u64 {
-    let last = &block[block.len() - 1];
-    last[0] & 0xffff_ffff | last[6] & !0xffff_ffff
+    let Piece(last) = &block[block.len() - 1];
+    last[place(4, 0, 0)] & 0xffff_ffff | last[place(4, 3, 0)] & !0xffff_ffff
 }
 
 /// What to xor into a block when it is mixed. It happens in the same pass, because a block of V is
@@ -435,6 +507,11 @@ enum With<'a> {
 /// BlockMix, in one of its two forms.
 trait Mixer {
     fn mix(&mut self, from: &[Piece], with: With, to: &mut [Piece]) {
+        self.mix_in_rust(from, with, to);
+    }
+
+    /// The reference for the machine code, and what processors without any use.
+    fn mix_in_rust(&mut self, from: &[Piece], with: With, to: &mut [Piece]) {
         let last = from.len() - 1;
         match with {
             With::Nothing => self.mix_pieces(from[last], from.len(), |i| from[i], to),
@@ -466,7 +543,7 @@ trait Mixer {
 }
 
 fn xor(a: &Piece, b: &Piece) -> Piece {
-    std::array::from_fn(|i| a[i] ^ b[i])
+    Piece(std::array::from_fn(|i| a.0[i] ^ b.0[i]))
 }
 
 /// The BlockMix of scrypt, with Salsa20/8.
@@ -538,24 +615,43 @@ impl Mixer for Pwxform<'_> {
         self.turn(pieces);
         to[pieces - 1] = salsa20::<2>(&x);
     }
+
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    fn mix(&mut self, from: &[Piece], with: With, to: &mut [Piece]) {
+        let tables = (&mut *self.s0, &mut *self.s1, &mut *self.s2);
+        match with {
+            // Only the first two blocks of a lane.
+            With::Nothing => return self.mix_in_rust(from, with, to),
+            With::Block(with) => fast::mix(from, with, to, tables, self.w),
+            With::Changing(with) => fast::mix_changing(from, with, to, tables, self.w),
+        }
+        self.w = self.w.wrapping_add((from.len() % 16 * 16) as u8);
+        self.turn(from.len());
+    }
 }
 
 /// Six rounds. The third S-box gets the results of the four in the middle: 16 pairs, from w, which
 /// is a multiple of 16.
 #[inline(always)]
 fn pwxform(mut x: Piece, s0: &Sbox, s1: &Sbox, s2: &mut Sbox, w: u8) -> Piece {
-    let (places, _) = s2.as_chunks_mut::<4>();
-    let first = usize::from(w / 16) * 4;
+    let mut write = |x: &Piece, first: usize| {
+        for pair in 0..4 {
+            for number in 0..2 {
+                let to = place(256, usize::from(w) + first + pair, number);
+                s2.0[to] = x.0[place(4, pair, number)];
+            }
+        }
+    };
     // One line for each round, because a loop is slower.
     x = round(x, s0, s1);
     x = round(x, s0, s1);
-    places[first].copy_from_slice(x.as_chunks().0);
+    write(&x, 0);
     x = round(x, s0, s1);
-    places[first + 1].copy_from_slice(x.as_chunks().0);
+    write(&x, 4);
     x = round(x, s0, s1);
-    places[first + 2].copy_from_slice(x.as_chunks().0);
+    write(&x, 8);
     x = round(x, s0, s1);
-    places[first + 3].copy_from_slice(x.as_chunks().0);
+    write(&x, 12);
     round(x, s0, s1)
 }
 
@@ -564,31 +660,40 @@ fn pwxform(mut x: Piece, s0: &Sbox, s1: &Sbox, s2: &mut Sbox, w: u8) -> Piece {
 #[inline(always)]
 fn round(mut x: Piece, s0: &Sbox, s1: &Sbox) -> Piece {
     let halves = |number: u64| (number >> 32) * (number & 0xffff_ffff);
-    for pair in x.as_chunks_mut::<2>().0 {
-        let from0 = &s0[usize::from((pair[0] >> 4) as u8)];
-        let from1 = &s1[usize::from((pair[0] >> 36) as u8)];
-        pair[0] = halves(pair[0]).wrapping_add(from0[0]) ^ from1[0];
-        pair[1] = halves(pair[1]).wrapping_add(from0[1]) ^ from1[1];
+    for pair in 0..4 {
+        let first = x.0[place(4, pair, 0)];
+        let from0 = usize::from((first >> 4) as u8);
+        let from1 = usize::from((first >> 36) as u8);
+        for number in 0..2 {
+            let x = &mut x.0[place(4, pair, number)];
+            *x = halves(*x).wrapping_add(s0.0[place(256, from0, number)])
+                ^ s1.0[place(256, from1, number)];
+        }
     }
     x
 }
 
-/// Where in 64 bytes of B the word of 32 bits is that a piece has at i. The original calls it the
-/// SIMD shuffle.
+/// Where in 64 bytes of B the word of 32 bits is that is number i of a piece, pair by pair. The
+/// original calls it the SIMD shuffle.
 const fn unshuffled(i: usize) -> usize {
     i * 5 % 16
 }
 
 fn shuffle(words: &[u32; 16]) -> Piece {
     let word = |i| u64::from(words[unshuffled(i)]);
-    std::array::from_fn(|i| word(2 * i) | word(2 * i + 1) << 32)
+    let mut piece = Piece::ZERO;
+    for i in 0..8 {
+        piece.0[place(4, i / 2, i % 2)] = word(2 * i) | word(2 * i + 1) << 32;
+    }
+    piece
 }
 
 fn unshuffle(piece: &Piece) -> [u32; 16] {
     let mut words = [0; 16];
-    for (i, pair) in piece.iter().enumerate() {
-        words[unshuffled(2 * i)] = *pair as u32;
-        words[unshuffled(2 * i + 1)] = (*pair >> 32) as u32;
+    for i in 0..8 {
+        let number = piece.0[place(4, i / 2, i % 2)];
+        words[unshuffled(2 * i)] = number as u32;
+        words[unshuffled(2 * i + 1)] = (number >> 32) as u32;
     }
     words
 }
@@ -637,4 +742,99 @@ fn salsa20<const ROUNDS: usize>(piece: &Piece) -> Piece {
         *x = x.wrapping_add(before);
     }
     shuffle(&x)
+}
+
+#[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
+mod tests {
+    use super::*;
+
+    /// Everything that a call reads or writes, with something on both sides of each part of it.
+    #[derive(Clone)]
+    struct State {
+        from: Vec<Piece>,
+        with: Vec<Piece>,
+        to: Vec<Piece>,
+        sboxes: [Sbox; 5],
+    }
+
+    impl State {
+        /// Mixes, and gives the S-boxes in the roles that they have after that, and w.
+        fn mix(&mut self, kind: u64, w: u8, in_rust: bool) -> ([[u64; 512]; 3], u8) {
+            let inner = 1..self.from.len() - 1;
+            let with = &mut self.with[inner.clone()];
+            let with = match kind {
+                0 => With::Nothing,
+                1 => With::Block(with),
+                _ => With::Changing(with),
+            };
+            let (from, to) = (&self.from[inner.clone()], &mut self.to[inner]);
+            let [_, s0, s1, s2, _] = &mut self.sboxes;
+            let mut pwxform = Pwxform { s0, s1, s2, w };
+            if in_rust {
+                pwxform.mix_in_rust(from, with, to);
+            } else {
+                pwxform.mix(from, with, to);
+            }
+            let Pwxform { s0, s1, s2, w } = pwxform;
+            ([s0.0, s1.0, s2.0], w)
+        }
+
+        fn numbers(&self) -> Vec<u64> {
+            let pieces = [&self.from, &self.with, &self.to].into_iter().flatten();
+            let sboxes = self.sboxes.iter().flat_map(|sbox| sbox.0);
+            pieces.flat_map(|piece| piece.0).chain(sboxes).collect()
+        }
+    }
+
+    /// The same numbers each time (SplitMix64), so that a failure comes back.
+    struct Random(u64);
+
+    impl Random {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let x = (self.0 ^ self.0 >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let x = (x ^ x >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+            x ^ x >> 31
+        }
+
+        /// Any number, but in some states often one whose halves are the largest or the smallest.
+        fn number(&mut self, extremes: bool) -> u64 {
+            match self.next() % 8 {
+                0 if extremes => 0,
+                1 if extremes => u64::MAX,
+                2 if extremes => 0xffff_ffff,
+                3 if extremes => 0xffff_ffff << 32,
+                _ => self.next(),
+            }
+        }
+
+        fn pieces(&mut self, count: usize, extremes: bool) -> Vec<Piece> {
+            let mut piece = || Piece([0; 8].map(|_: u64| self.number(extremes)));
+            (0..count).map(|_| piece()).collect()
+        }
+    }
+
+    #[test]
+    fn machine_code_does_what_the_rust_code_does() {
+        let mut random = Random(1);
+        for i in 0..6000 {
+            let extremes = i % 4 == 0;
+            // One piece on each side of the block shows whether anything beyond it changes.
+            let pieces = 1 + random.next() as usize % 66 + 2;
+            let mut one = State {
+                from: random.pieces(pieces, extremes),
+                with: random.pieces(pieces, extremes),
+                to: random.pieces(pieces, extremes),
+                sboxes: [Sbox::ZERO; 5]
+                    .map(|_| Sbox([0; 512].map(|_: u64| random.number(extremes)))),
+            };
+            let (kind, w) = (random.next() % 3, random.next() as u8 & 0xf0);
+            let mut other = one.clone();
+            let same = one.mix(kind, w, true) == other.mix(kind, w, false);
+            assert!(
+                same && one.numbers() == other.numbers(),
+                "state {i}, kind {kind}"
+            );
+        }
+    }
 }

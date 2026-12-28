@@ -1,6 +1,8 @@
 //! One step for programs that check a password on Linux: a password and a setting in, a hash out.
 #![deny(unsafe_code)]
 
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+mod fast;
 mod secret;
 mod setting;
 mod sha256;

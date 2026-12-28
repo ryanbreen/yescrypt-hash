@@ -41,6 +41,12 @@ impl<T: Plain> Wipe for T {
     }
 }
 
+impl<T: Plain> Wipe for [T] {
+    fn wipe(&mut self) {
+        overwrite(self);
+    }
+}
+
 /// A vector must have its final size from the start: one that grows leaves its old bytes behind.
 impl<T: Plain> Wipe for Vec<T> {
     fn wipe(&mut self) {

@@ -1,6 +1,9 @@
-//! What the standard library has no safe call for. All of the program's unsafe code is here.
+//! What the standard library has no safe call for. The program's only other unsafe code is the
+//! machine code in fast.rs.
 #![allow(unsafe_code)]
 
+use crate::yescrypt::Piece;
+use std::alloc::{alloc_zeroed, Layout};
 use std::ffi::{c_int, c_short};
 use std::io::{Error, Result};
 use std::os::fd::{AsRawFd, BorrowedFd};
@@ -29,6 +32,8 @@ extern "C" {
     fn setrlimit(resource: c_int, limits: *const [u64; 2]) -> c_int;
     #[cfg(target_os = "linux")]
     fn prctl(option: c_int, ...) -> c_int;
+    #[cfg(target_os = "linux")]
+    fn madvise(start: *mut std::ffi::c_void, bytes: usize, advice: c_int) -> c_int;
 }
 
 /// Makes sure that this process never leaves a core dump.
@@ -68,4 +73,47 @@ pub fn call_surely<T: ?Sized>(function: fn(&mut T), argument: &mut T) {
     // volatile, the compiler has to assume that it could be any function, and has to call it.
     let function = unsafe { std::ptr::read_volatile(&function) };
     function(argument);
+}
+
+/// So many zeros, or None if there is no memory for them. The system gives zeros already, and this
+/// does not write them again, so they take no memory before somebody uses them.
+pub fn zeros(numbers: usize) -> Option<Vec<u64>> {
+    let layout = Layout::array::<u64>(numbers).ok()?;
+    assert!(layout.size() > 0);
+    // SAFETY: the size is not zero.
+    let start = unsafe { alloc_zeroed(layout) }.cast::<u64>();
+    if start.is_null() {
+        return None;
+    }
+    // SAFETY: the allocator that vectors use gave this for exactly so many numbers, all zeros.
+    Some(unsafe { Vec::from_raw_parts(start, numbers, numbers) })
+}
+
+/// The whole pieces that are in these numbers.
+pub fn pieces(numbers: &mut [u64]) -> &mut [Piece] {
+    // SAFETY: a Piece is nothing but 8 of these numbers, and may start where a multiple of 64 is,
+    // which is what this looks for.
+    unsafe { numbers.align_to_mut().1 }
+}
+
+/// Asks for the memory of all these pieces at once. That takes less time than when the system has
+/// to give it page by page, each time that the program comes to a new one. It changes nothing in
+/// them. The system may refuse, and then the pages come one by one.
+pub fn will_fill(pieces: &mut [Piece]) {
+    #[cfg(target_os = "linux")]
+    {
+        const MADV_POPULATE_WRITE: c_int = 23;
+        // The largest size that a page usually has.
+        const PAGE: usize = 1 << 16;
+        let start = pieces.as_mut_ptr().cast::<u8>();
+        let skip = start.align_offset(PAGE);
+        let whole = size_of_val(pieces).saturating_sub(skip) / PAGE * PAGE;
+        if whole > 0 {
+            // SAFETY: these bytes are inside of the slice, which is ours to change. The system does
+            // what a write to each page would make it do, but leaves the bytes as they are.
+            unsafe { madvise(start.add(skip).cast(), whole, MADV_POPULATE_WRITE) };
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pieces;
 }
