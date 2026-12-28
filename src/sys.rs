@@ -3,7 +3,6 @@
 #![allow(unsafe_code)]
 
 use crate::yescrypt::Piece;
-use std::alloc::{alloc_zeroed, Layout};
 use std::ffi::{c_int, c_short};
 use std::io::{Error, Result};
 use std::os::fd::{AsRawFd, BorrowedFd};
@@ -32,6 +31,18 @@ extern "C" {
     fn setrlimit(resource: c_int, limits: *const [u64; 2]) -> c_int;
     #[cfg(target_os = "linux")]
     fn prctl(option: c_int, ...) -> c_int;
+    #[cfg(all(
+        any(target_os = "linux", target_os = "freebsd"),
+        target_pointer_width = "64"
+    ))]
+    fn mmap(
+        start: *mut std::ffi::c_void,
+        bytes: usize,
+        protection: c_int,
+        flags: c_int,
+        fd: c_int,
+        offset: i64,
+    ) -> *mut std::ffi::c_void;
     #[cfg(target_os = "linux")]
     fn madvise(start: *mut std::ffi::c_void, bytes: usize, advice: c_int) -> c_int;
 }
@@ -75,19 +86,70 @@ pub fn call_surely<T: ?Sized>(function: fn(&mut T), argument: &mut T) {
     function(argument);
 }
 
-/// So many zeros, or None if there is no memory for them. The system gives zeros already, and the
-/// allocator usually doesn't write them again, so they take no memory before somebody uses them.
-pub fn zeros(numbers: usize) -> Option<Vec<u64>> {
-    let layout = Layout::array::<u64>(numbers).ok()?;
-    assert!(layout.size() > 0);
-    // SAFETY: the size is not zero.
-    let start = unsafe { alloc_zeroed(layout) }.cast::<u64>();
-    if start.is_null() {
-        return None;
+/// So many zeros, or None if there is no memory for them. They come from the system itself, stay
+/// until the program ends, and take no memory before somebody uses them. The system clears each
+/// page before anybody else gets it, so nobody has to wipe them.
+#[cfg(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    target_pointer_width = "64"
+))]
+mod table {
+    use super::*;
+
+    pub const NEEDS_WIPING: bool = false;
+
+    const PROT_READ_WRITE: c_int = 1 | 2;
+    const MAP_PRIVATE: c_int = 2;
+    const MAP_ANONYMOUS: c_int = if cfg!(target_os = "freebsd") {
+        0x1000
+    } else if cfg!(any(target_arch = "mips64", target_arch = "mips64r6")) {
+        0x800
+    } else {
+        0x20
+    };
+
+    pub fn zeros(numbers: usize) -> Option<&'static mut [u64]> {
+        let bytes = numbers.checked_mul(size_of::<u64>())?;
+        assert!(bytes > 0);
+        let flags = MAP_PRIVATE | MAP_ANONYMOUS;
+        // SAFETY: this asks for new memory, at a place that the system chooses, so it touches none
+        // that is in use.
+        let start = unsafe { mmap(std::ptr::null_mut(), bytes, PROT_READ_WRITE, flags, -1, 0) };
+        // The system says no with the address -1.
+        if start.addr() == usize::MAX {
+            return None;
+        }
+        // SAFETY: this memory is new, all zeros, and large enough. It starts at a page, nobody else
+        // has it, and nothing ever gives it back.
+        Some(unsafe { std::slice::from_raw_parts_mut(start.cast(), numbers) })
     }
-    // SAFETY: the allocator that vectors use gave this for exactly so many numbers, all zeros.
-    Some(unsafe { Vec::from_raw_parts(start, numbers, numbers) })
 }
+
+/// The same from the allocator, which may keep old bytes, so these have to be wiped after use.
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    target_pointer_width = "64"
+)))]
+mod table {
+    use std::alloc::{alloc_zeroed, Layout};
+
+    pub const NEEDS_WIPING: bool = true;
+
+    pub fn zeros(numbers: usize) -> Option<&'static mut [u64]> {
+        let layout = Layout::array::<u64>(numbers).ok()?;
+        assert!(layout.size() > 0);
+        // SAFETY: the size is not zero.
+        let start = unsafe { alloc_zeroed(layout) }.cast::<u64>();
+        if start.is_null() {
+            return None;
+        }
+        // SAFETY: the allocator gave this for exactly so many numbers, all zeros, and nothing ever
+        // gives it back.
+        Some(unsafe { std::slice::from_raw_parts_mut(start, numbers) })
+    }
+}
+
+pub use table::{zeros, NEEDS_WIPING};
 
 /// The whole pieces that are in these numbers.
 pub fn pieces(numbers: &mut [u64]) -> &mut [Piece] {

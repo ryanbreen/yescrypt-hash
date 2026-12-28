@@ -46,7 +46,7 @@
 use crate::fast;
 use crate::secret::{Plain, Secret, Wipe};
 use crate::sha256::{hmac, pbkdf2, sha256, DIGEST};
-use crate::sys::{pieces, will_fill, zeros};
+use crate::sys::{pieces, will_fill, zeros, NEEDS_WIPING};
 use std::collections::TryReserveError;
 
 pub const HASH: usize = 32;
@@ -252,7 +252,7 @@ const SBOXES: usize = 3 * size_of::<Sbox>();
 
 /// V. A large one starts where a huge page of the system can start, so that a few of those hold it.
 struct Table {
-    memory: Vec<u64>,
+    memory: &'static mut [u64],
     /// The numbers before the first piece, and those of the pieces. This program never touches
     /// the others, so they usually take no memory.
     skip: usize,
@@ -281,9 +281,13 @@ impl Table {
     }
 }
 
+/// Wiping it takes about 1 ms of the 14 that a hash takes at cost 5, so it happens only where the
+/// memory doesn't come from the system itself, which clears it before anybody else gets it.
 impl Wipe for Table {
     fn wipe(&mut self) {
-        self.memory[self.skip..][..self.used].wipe();
+        if NEEDS_WIPING {
+            self.memory[self.skip..][..self.used].wipe();
+        }
     }
 }
 

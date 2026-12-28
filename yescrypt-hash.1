@@ -142,7 +142,13 @@ This program takes all the bytes that it gets, up to its own limit.
 A program that sets passwords should refuse both, or nobody else can check
 the hash.
 .Sh SECURITY CONSIDERATIONS
-The program turns off its own core dumps, and wipes its buffers after use.
+The program turns off its own core dumps.
+It wipes the password, the keys and hashes that it makes on the way, the
+S-boxes, and its other small buffers after use.
+On 64-bit Linux and FreeBSD it does not wipe the large table, because the
+program ends right after it writes the hash, and the kernel clears each page
+before anybody else gets it.
+On other systems it wipes that too.
 It does not lock its memory, which the system may write to swap.
 Like yescrypt itself, it reads its tables at places that depend on the
 password, which another program on the same processor may be able to measure.
