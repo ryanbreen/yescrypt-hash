@@ -4,7 +4,6 @@
 
 use crate::sys::call_surely;
 use std::collections::TryReserveError;
-use std::hint::black_box;
 use std::ops::{Deref, DerefMut};
 use std::slice::from_mut;
 
@@ -52,13 +51,12 @@ impl<T: Plain> Wipe for Vec<T> {
 impl<T: Plain> Secret<Vec<T>> {
     /// A vector of this many zeros.
     pub fn zeros(items: usize) -> Result<Self, TryReserveError> {
-        // `vec!` gets memory that the system has already filled with zeros, and never touches it,
-        // but it ends the program when there is none. So ask first in the way that can say no.
-        let mut room = Vec::<T>::new();
-        room.try_reserve_exact(items)?;
-        // Without this, the compiler may leave out an allocation that nobody uses.
-        drop(black_box(room));
-        Ok(Secret(vec![T::ZERO; items]))
+        // `vec!` would end the program when there is no memory. This asks once, in the way that can
+        // say no, and then stays in what it got.
+        let mut zeros = Vec::new();
+        zeros.try_reserve_exact(items)?;
+        zeros.resize(items, T::ZERO);
+        Ok(Secret(zeros))
     }
 }
 

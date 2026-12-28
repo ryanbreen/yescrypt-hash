@@ -74,8 +74,8 @@ Use the answer only if the exit status is 0. With every other status, one line o
 
 The limits are 1 GiB for yescrypt's large table, 64 MiB for everything beside it, and 16 GiB of blocks to be mixed. The
 highest cost that `mkpasswd` takes, 11, needs just that 1 GiB, and mixes 1.3 GiB. The program checks them before it gets
-any memory for the work. It has no ROM and no upgraded hashes, and it refuses settings that ask for those. If the
-caller goes away while it works, it notices and ends.
+any memory for the work. The program itself and the password are not in these numbers. It has no ROM and no upgraded
+hashes, and it refuses settings that ask for those. If the caller goes away while it works, it notices and ends.
 
 ## What it does with secrets
 
@@ -106,9 +106,11 @@ On December 28, 2026, in Debian 13 on an ARM Mac, against Debian's `mkpasswd` an
 - The static and the dynamic program for ARM went through this on Linux, though the dynamic one without the damaged
   settings. So did the static one for Intel, in emulation. The tests ran on macOS on ARM. For FreeBSD the program was
   built, but not run.
+- With the most lanes that the limits take in a setting of the usual kind, 5,405, it asked for the memory that its manual
+  page says, and no more. When any one of its large buffers was refused, it ended with status 1.
 
-At Debian's usual cost, 5, it took 11.8 ms and 16.3 MiB, and a C program that calls `crypt(3)` took 11.1 ms and 17.2
-MiB. Those are the medians of 201 runs of each, in turns. At cost 11 it took 639 ms and the C program 570 ms, over 15
+At Debian's usual cost, 5, it took 13.6 ms and 16.3 MiB, and a C program that calls `crypt(3)` took 12.9 ms and 17.2
+MiB. Those are the medians of 201 runs of each, in turns. At cost 11 it took 792 ms and the C program 710 ms, over 15
 runs, and both took 1 GiB. The original's reference code is meant to be read and not to be fast, and it took about four
 times as long.
 

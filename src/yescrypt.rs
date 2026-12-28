@@ -285,37 +285,42 @@ impl<'a> Work<'a> {
         let (x, y) = (&mut *self.x, &mut *self.y);
         // The first of two hashes takes only the start of V.
         let v = &mut self.v[..2 * r * n];
-
-        let mut lanes = Vec::new();
-        lanes.try_reserve_exact(p)?;
-        let blocks_of_b = self.b.chunks_exact_mut(128 * r);
-        for (lane, (b, tables)) in blocks_of_b.zip(self.sboxes.iter_mut()).enumerate() {
-            fill_sboxes(&mut b[..128], tables, self.go_on)?;
-            let [s2, s1, s0] = tables;
-            let mut pwxform = Pwxform { s0, s1, s2, w: 0 };
-            if lane == 0 {
-                let old = Secret(*key);
-                hmac(&b[128 * r - 64..], &*old, key);
-            }
-            // The last lane takes what division left over.
+        // Where the part of a lane starts, and its blocks. The last one takes what division left
+        // over.
+        let part = |lane: usize| {
             let start = lane * loops.lane as usize;
             let blocks = if lane < p - 1 {
                 loops.lane as usize
             } else {
                 n - start
             };
+            (start, blocks)
+        };
+
+        let blocks_of_b = self.b.chunks_exact_mut(128 * r);
+        for (lane, (b, tables)) in blocks_of_b.zip(self.sboxes.iter_mut()).enumerate() {
+            fill_sboxes(&mut b[..128], tables, self.go_on)?;
+            let mut pwxform = Pwxform::after(0, tables);
+            if lane == 0 {
+                let old = Secret(*key);
+                hmac(&b[128 * r - 64..], &*old, key);
+            }
+            let (start, blocks) = part(lane);
             let v = &mut v[2 * r * start..][..2 * r * blocks];
             load(x, b);
             smix1(x, v, true, &mut pwxform, self.go_on)?;
             let v = &mut v[..2 * r * p2floor(blocks)];
             smix2(x, y, v, loops.writing, true, &mut pwxform, self.go_on)?;
             store(b, x);
-            lanes.push(pwxform);
         }
         let steps = loops.all - loops.writing;
-        for (b, pwxform) in self.b.chunks_exact_mut(128 * r).zip(&mut lanes) {
+        let blocks_of_b = self.b.chunks_exact_mut(128 * r);
+        for (lane, (b, tables)) in blocks_of_b.zip(self.sboxes.iter_mut()).enumerate() {
+            // Each block of the lane's part was mixed once, and so was one in each writing step.
+            let mixed = part(lane).1 + loops.writing as usize;
+            let mut pwxform = Pwxform::after(2 * r * mixed, tables);
             load(x, b);
-            smix2(x, y, v, steps, false, pwxform, self.go_on)?;
+            smix2(x, y, v, steps, false, &mut pwxform, self.go_on)?;
             store(b, x);
         }
         Ok(())
@@ -493,6 +498,26 @@ struct Pwxform<'a> {
     w: u8,
 }
 
+impl<'a> Pwxform<'a> {
+    /// The state after so many pieces. It follows from their number, so nothing has to keep it for
+    /// each lane.
+    fn after(pieces: usize, [s2, s1, s0]: &'a mut [Sbox; 3]) -> Self {
+        let w = (pieces % 16 * 16) as u8;
+        let mut state = Pwxform { s0, s1, s2, w };
+        state.turn(pieces);
+        state
+    }
+
+    /// Gives the S-boxes the roles that they have after so many more pieces.
+    #[inline(always)]
+    fn turn(&mut self, pieces: usize) {
+        for _ in 0..pieces % 3 {
+            std::mem::swap(&mut self.s0, &mut self.s1);
+            std::mem::swap(&mut self.s0, &mut self.s2);
+        }
+    }
+}
+
 impl Mixer for Pwxform<'_> {
     #[inline(always)]
     fn mix_pieces(
@@ -510,10 +535,7 @@ impl Mixer for Pwxform<'_> {
             self.w = self.w.wrapping_add(16);
             (s0, s1, s2) = (s2, s0, s1);
         }
-        for _ in 0..pieces % 3 {
-            std::mem::swap(&mut self.s0, &mut self.s1);
-            std::mem::swap(&mut self.s0, &mut self.s2);
-        }
+        self.turn(pieces);
         to[pieces - 1] = salsa20::<2>(&x);
     }
 }

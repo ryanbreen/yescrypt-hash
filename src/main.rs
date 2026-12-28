@@ -88,7 +88,7 @@ fn main() -> ExitCode {
     // No message repeats anything from the arguments or the request, in case it is a secret.
     let text = match &failure {
         Failure::System(what, error) => format!("{what}: {error}"),
-        Failure::Memory => "there is not enough memory for this setting".into(),
+        Failure::Memory => "there is not enough memory".into(),
         Failure::NobodyReads => "nobody is left to read the hash".into(),
         Failure::Usage(text)
         | Failure::Request(text)
@@ -141,7 +141,7 @@ fn run() -> Result<(), Failure> {
         ));
     }
 
-    let mut password = Secret(vec![0u8; password]);
+    let mut password = Secret::zeros(password).map_err(|_| Failure::Memory)?;
     let mut text = Secret([0u8; LONGEST_SETTING]);
     let text = &mut text[..setting];
     fill(&mut input, &mut password)?;
@@ -181,7 +181,7 @@ fn run() -> Result<(), Failure> {
     })?;
 
     let start = setting.text.len();
-    let mut answer = Secret(vec![0u8; start + 1 + HASH_DIGITS]);
+    let mut answer = Secret::zeros(start + 1 + HASH_DIGITS).map_err(|_| Failure::Memory)?;
     answer[..start].copy_from_slice(setting.text);
     answer[start] = b'$';
     if let Some(digits) = answer.last_chunk_mut() {
