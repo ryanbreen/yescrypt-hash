@@ -74,8 +74,10 @@ Use the answer only if the exit status is 0. With every other status, one line o
 
 The limits are 1 GiB for yescrypt's large table, 64 MiB for everything beside it, and 16 GiB of blocks to be mixed. The
 highest cost that `mkpasswd` takes, 11, needs just that 1 GiB, and mixes 1.3 GiB. The program checks them before it gets
-any memory for the work. The program itself and the password are not in these numbers. It has no ROM and no upgraded
-hashes, and it refuses settings that ask for those. If the caller goes away while it works, it notices and ends.
+any memory for the work. The program itself and the password are not in these numbers. The count of mixed blocks is that
+of the main hash: filling the S-boxes, and the smaller hash that comes first when the setting is large, mix less than 64
+MiB more. The program has no ROM and no upgraded hashes, and it refuses settings that ask for those. If the caller goes
+away while it works, it notices and ends.
 
 ## What it does with secrets
 
@@ -97,9 +99,10 @@ On December 28, 2026, in Debian 13 on an ARM Mac, against Debian's `mkpasswd` an
   outside ASCII. This program made the same text for each, and another text for a wrong password.
 - `crypt(3)` and this program made the same hash for 195 salts, of every length from 0 to 64 bytes, and for 1,818 sets
   of other parameters. Both refused another 1,530 sets.
-- I damaged settings in 93,682 ways: cut, with a character more or less, or with one changed to any other byte. Both
-  refused 68,184 of them, and made the same hash for the 25,331 that still meant something. The other 167 ask for more
-  than the limits here.
+- I damaged settings in 93,682 ways: cut, with a character more or less, or with one changed to any other byte. Of the
+  88,866 that `crypt(3)` was asked about, both refused 63,535, and made the same hash for the 25,331 that still meant
+  something. This program refused the rest, and `crypt(3)` was not asked: 4,649 no longer started with `$y$`, and 167
+  ask for more than the limits here.
 - For what `crypt(3)` doesn't take, passwords of up to 1 MiB with zero bytes in them, the original's reference code gave
   the same 132 hashes.
 - While the program worked, the password was not in its memory.

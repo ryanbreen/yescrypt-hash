@@ -72,6 +72,10 @@ in the usual flavor.
 16 GiB of blocks to be mixed, each time that a block is mixed counted.
 .El
 .Pp
+The last number counts only the main hash.
+Filling the S-boxes, and the smaller hash that comes before the main one when
+the setting is large, mix less than 64 MiB more.
+.Pp
 The program itself and the password are not in these numbers.
 The highest cost for which
 .Xr crypt 3

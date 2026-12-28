@@ -88,7 +88,8 @@ def every_cost():
         for password in PASSWORDS if cost < 10 else PASSWORDS[2:4]:
             made = mkpasswd(password, cost)
             assert ours(password, made) == (0, made), made
-            assert ours(password + b"?", made)[1] != made, made
+            status, other = ours(password + b"?", made)
+            assert status == 0 and other != made, (made, status)
             count += 1
     print(f"{count} hashes that mkpasswd made, at costs 1 to 11: the same")
 
@@ -144,15 +145,19 @@ def refusals():
     damaged.update(setting(YESCRYPT, 4, 2, salt=bytes(length)) for length in (65, 66, 67, 100))
     damaged.update([b"$y$", b"$7$C6..../....SodiumChloride", b"$1$abcdefgh", b"ab", b"$", b"$y"])
     count = {0: 0, 4: 0, 6: 0}
+    not_asked = 0
     for text in sorted(damaged):
         status, made = ours(b"x", text)
-        count[status] += 1
         if not text.startswith(b"$y$"):
-            assert status == 4, text  # crypt(3) knows other kinds of hashes too
-        elif status != 6:
+            assert status == 4, text
+            not_asked += 1  # crypt(3) knows other kinds of hashes too
+            continue
+        count[status] += 1
+        if status != 6:
             assert made == theirs(b"x", text), (text, status, made)
     print(f"{count[4]} damaged settings: both refuse. {count[0]} that still mean something: the "
-          f"same. {count[6]} that ask for more than this program's limits: not compared")
+          f"same. {count[6]} that ask for more than this program's limits, and {not_asked} that "
+          f"don't start with $y$: this program refuses, and crypt(3) was not asked")
 
 
 def keep():

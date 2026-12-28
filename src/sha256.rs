@@ -77,8 +77,8 @@ impl Sha256 {
         }
         self.block[BLOCK - 8..].copy_from_slice(&(self.length * 8).to_be_bytes());
         compress(&mut self.state, &self.block);
-        for (bytes, word) in digest.chunks_exact_mut(4).zip(self.state.iter()) {
-            bytes.copy_from_slice(&word.to_be_bytes());
+        for (bytes, word) in digest.as_chunks_mut().0.iter_mut().zip(self.state.iter()) {
+            *bytes = word.to_be_bytes();
         }
     }
 }

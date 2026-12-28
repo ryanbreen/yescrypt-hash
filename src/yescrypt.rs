@@ -48,7 +48,7 @@ pub const HASH: usize = 32;
 pub const LARGEST_V: u64 = 1 << 30;
 /// The most memory that everything beside V may take.
 pub const LARGEST_REST: u64 = 1 << 26;
-/// The most bytes that may be mixed, which is what takes the time.
+/// The most bytes that the main hash may mix, which is what takes the time.
 pub const MOST_WORK: u64 = 1 << 34;
 
 #[derive(Clone, Copy, PartialEq)]
