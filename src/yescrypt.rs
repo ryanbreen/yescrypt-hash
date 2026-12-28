@@ -38,7 +38,11 @@
 //! The original works on words of 32 bits. This works on pairs of them, the first in the low half,
 //! because the multiplications take them so.
 
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(all(
+    target_endian = "little",
+    target_pointer_width = "64",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 use crate::fast;
 use crate::secret::{Plain, Secret, Wipe};
 use crate::sha256::{hmac, pbkdf2, sha256, DIGEST};
@@ -249,8 +253,8 @@ const SBOXES: usize = 3 * size_of::<Sbox>();
 /// V. A large one starts where a huge page of the system can start, so that a few of those hold it.
 struct Table {
     memory: Vec<u64>,
-    /// The numbers before the first piece, and those of the pieces. Nobody touches the others, so
-    /// they take no memory.
+    /// The numbers before the first piece, and those of the pieces. This program never touches
+    /// the others, so they usually take no memory.
     skip: usize,
     used: usize,
 }
@@ -616,7 +620,11 @@ impl Mixer for Pwxform<'_> {
         to[pieces - 1] = salsa20::<2>(&x);
     }
 
-    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    #[cfg(all(
+        target_endian = "little",
+        target_pointer_width = "64",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     fn mix(&mut self, from: &[Piece], with: With, to: &mut [Piece]) {
         let tables = (&mut *self.s0, &mut *self.s1, &mut *self.s2);
         match with {
@@ -744,7 +752,12 @@ fn salsa20<const ROUNDS: usize>(piece: &Piece) -> Piece {
     shuffle(&x)
 }
 
-#[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg(all(
+    test,
+    target_endian = "little",
+    target_pointer_width = "64",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod tests {
     use super::*;
 
@@ -759,13 +772,13 @@ mod tests {
 
     impl State {
         /// Mixes, and gives the S-boxes in the roles that they have after that, and w.
-        fn mix(&mut self, kind: u64, w: u8, in_rust: bool) -> ([[u64; 512]; 3], u8) {
+        fn mix(&mut self, changing: bool, w: u8, in_rust: bool) -> ([[u64; 512]; 3], u8) {
             let inner = 1..self.from.len() - 1;
             let with = &mut self.with[inner.clone()];
-            let with = match kind {
-                0 => With::Nothing,
-                1 => With::Block(with),
-                _ => With::Changing(with),
+            let with = if changing {
+                With::Changing(with)
+            } else {
+                With::Block(with)
             };
             let (from, to) = (&self.from[inner.clone()], &mut self.to[inner]);
             let [_, s0, s1, s2, _] = &mut self.sboxes;
@@ -828,12 +841,13 @@ mod tests {
                 sboxes: [Sbox::ZERO; 5]
                     .map(|_| Sbox([0; 512].map(|_: u64| random.number(extremes)))),
             };
-            let (kind, w) = (random.next() % 3, random.next() as u8 & 0xf0);
+            // Not With::Nothing, which has no machine code.
+            let (changing, w) = (random.next() % 2 == 1, random.next() as u8 & 0xf0);
             let mut other = one.clone();
-            let same = one.mix(kind, w, true) == other.mix(kind, w, false);
+            let same = one.mix(changing, w, true) == other.mix(changing, w, false);
             assert!(
                 same && one.numbers() == other.numbers(),
-                "state {i}, kind {kind}"
+                "state {i}, changing: {changing}"
             );
         }
     }

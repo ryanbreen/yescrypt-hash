@@ -77,8 +77,9 @@ highest cost that `mkpasswd` takes, 11, needs just that 1 GiB, and mixes 1.3 GiB
 any memory for the work. The program itself and the password are not in these numbers. The count of mixed blocks is that
 of the main hash: filling the S-boxes, and the smaller hash that comes first when the setting is large, mix less than 64
 MiB more. A large table also reserves 2 MiB of addresses that it doesn't use, so that it can start where a huge page
-does. They take no memory, but a limit such as `ulimit -v` counts them. The program has no ROM and no upgraded hashes,
-and it refuses settings that ask for those. If the caller goes away while it works, it notices and ends.
+does. They usually take no memory, but the C library or the system can be set up to fill them anyway, and a limit such
+as `ulimit -v` counts them. The program has no ROM and no upgraded hashes, and it refuses settings that ask for those.
+If the caller goes away while it works, it notices and ends.
 
 ## What it does with secrets
 
@@ -92,8 +93,8 @@ which another program on the same processor may be able to measure.
 Four calls to the system have no safe version in Rust's standard library. Neither does a call that the compiler may not
 skip, which the wiping needs, nor a request for zeroed memory that can be told no. That unsafe code is in `src/sys.rs`.
 The inner loop is in machine code for ARM64 and x86-64, for its speed, and that is in `src/fast.rs`. The compiler
-refuses unsafe code anywhere else. Other processors use the same loop in Rust, and a test runs both on 6,000 random
-states and compares every byte.
+refuses unsafe code anywhere else. Other processors use the same loop in Rust, and so do big-endian ARM64 and x86-64
+with 32-bit pointers (x32). A test runs both on 6,000 random states and compares every byte.
 
 ## How it was checked
 

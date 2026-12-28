@@ -1,7 +1,13 @@
 //! One step for programs that check a password on Linux: a password and a setting in, a hash out.
 #![deny(unsafe_code)]
 
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+// The machine code knows the layout of numbers in memory, and has pointers of 64 bits. So big-endian
+// ARM64, and x86-64 with pointers of 32 bits (x32), use the Rust code, as other processors do.
+#[cfg(all(
+    target_endian = "little",
+    target_pointer_width = "64",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod fast;
 mod secret;
 mod setting;

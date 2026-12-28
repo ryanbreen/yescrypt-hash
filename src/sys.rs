@@ -75,8 +75,8 @@ pub fn call_surely<T: ?Sized>(function: fn(&mut T), argument: &mut T) {
     function(argument);
 }
 
-/// So many zeros, or None if there is no memory for them. The system gives zeros already, and this
-/// does not write them again, so they take no memory before somebody uses them.
+/// So many zeros, or None if there is no memory for them. The system gives zeros already, and the
+/// allocator usually doesn't write them again, so they take no memory before somebody uses them.
 pub fn zeros(numbers: usize) -> Option<Vec<u64>> {
     let layout = Layout::array::<u64>(numbers).ok()?;
     assert!(layout.size() > 0);

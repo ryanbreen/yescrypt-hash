@@ -33,8 +33,8 @@
  * online backup system.
  */
 
-//! BlockMix of yescrypt, in machine code for ARM64 and x86-64. Other processors use the Rust code in
-//! yescrypt.rs, and a test there compares the two.
+//! BlockMix of yescrypt, in machine code for ARM64 and x86-64. main.rs says when it is used. Everything
+//! else uses the Rust code in yescrypt.rs, and a test there compares the two.
 //!
 //! Each round needs the numbers of the round before it: they pick the places in the S-boxes, and
 //! what is there goes into the next numbers. A processor can't start on a round before it has them,
@@ -43,9 +43,6 @@
 
 use crate::yescrypt::{Piece, Sbox};
 use std::arch::asm;
-
-// The code below knows the layout of numbers in memory, and has pointers of 64 bits.
-const _: () = assert!(cfg!(target_endian = "little") && size_of::<usize>() == 8);
 
 /// Mixes a block, xored with the block `with`, and writes the result to `to`. Each piece reads the
 /// S-boxes s0 and s1, and writes 16 pairs of s2, from pair w, which is a multiple of 16. After each
