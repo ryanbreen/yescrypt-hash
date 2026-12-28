@@ -1,0 +1,16 @@
+[package]
+name = "yescrypt-hash"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Makes the yescrypt hash of a password, for programs that check one on Linux"
+license = "BSD-2-Clause"
+publish = false
+
+[profile.release]
+lto = true
+codegen-units = 1
+
+# The tests make real hashes, which takes long without this.
+[profile.dev]
+opt-level = 2

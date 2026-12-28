@@ -1,0 +1,141 @@
+.\" Copyright (c) 2026 Ryan Breen <ryan@ryanbreen.com>
+.\" The terms are in the file LICENSE.
+.Dd December 28, 2026
+.Dt YESCRYPT-HASH 1
+.Os
+.Sh NAME
+.Nm yescrypt-hash
+.Nd make the yescrypt hash of a password
+.Sh SYNOPSIS
+.Nm
+.Op Fl -help | Fl -version
+.Sh DESCRIPTION
+.Nm
+reads one request from standard input, and writes a hash to standard output,
+and nothing else.
+The hash is the one that
+.Xr crypt 3
+makes on Linux for a setting that starts with
+.Ql $y$ .
+It is for programs to call.
+It does not read the file of passwords, and it does not compare hashes.
+.Pp
+The request is two numbers and two strings, with nothing before, between, or
+after them:
+.Bl -column "4 bytes" "the length of the password" -offset indent
+.It 4 bytes Ta P, the length of the password, from 0 to 1048576
+.It 4 bytes Ta S, the length of the setting, from 1 to 384
+.It P bytes Ta the password
+.It S bytes Ta the setting
+.El
+.Pp
+Each number has its highest byte first.
+The request ends where standard input ends, so the caller must close it.
+The answer is the hash as text, without a newline.
+Neither standard input nor standard output may be a terminal.
+Use pipes for both, not files: the request holds the password, and with the
+usual
+.Xr umask 2
+other users can read a file that a shell makes for the hash.
+.Pp
+The setting is
+.Ql $y$ ,
+the parameters,
+.Ql $ ,
+and the salt.
+After that,
+.Ql $
+and a hash may follow, which are not looked at.
+So a whole stored hash is a setting too.
+To check a password, send it with the stored hash.
+The password is right if the exit status is 0 and the answer is the stored
+hash, byte for byte.
+.Pp
+The program makes no salts.
+A caller that sets a password makes a new setting from
+.Ql $y$j9T$ ,
+which is what Debian uses, and 22 random characters from
+.Ql ./0-9A-Za-z ,
+the last of them only from
+.Ql ./01 .
+.Sh LIMITS
+A setting names N, r, p, and t.
+Before the program gets any memory for the work, it refuses a setting that
+asks for more than one of these:
+.Bl -bullet -compact
+.It
+1 GiB for the large table, which has 128 * N * r bytes.
+.It
+64 MiB for everything beside it: 128 * r * (p + 2) bytes, and 12288 * p more
+in the usual flavor.
+.It
+16 GiB of blocks to be mixed, each time that a block is mixed counted.
+.El
+.Pp
+The highest cost for which
+.Xr crypt 3
+makes a setting needs 1 GiB for the table, and mixes 1.3 GiB.
+.Pp
+The program ends when nobody is left to read the hash.
+.Sh OPTIONS
+.Bl -tag -width "--version"
+.It Fl -help
+Show a summary.
+.It Fl -version
+Show the version.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width 1n -compact
+.It 0
+The whole hash was written.
+.It 1
+Reading, writing, or getting memory failed, or nobody was left to read the
+hash.
+.It 2
+Wrong arguments, or a terminal.
+.It 3
+The request is shorter or longer than its numbers say.
+.It 4
+The setting is damaged, or not one that this program can compute.
+.It 5
+A length is out of range.
+.It 6
+The setting asks for more memory or work than the limits.
+.El
+.Pp
+With every status except 0 a line on standard error says what is wrong,
+and any bytes that were written are not to be used.
+It never repeats anything from the arguments or the request.
+A system that runs out of memory can also end the program with a signal.
+.Sh EXAMPLES
+The password
+.Dq secret
+with a small setting, in a shell whose
+.Ic printf
+is built in:
+.Bd -literal -offset indent
+printf '\e0\e0\e0\e6\e0\e0\e0\e13secret$y$j75$salt' | yescrypt-hash | cat
+.Ed
+.Sh SEE ALSO
+.Xr mkpasswd 1 ,
+.Xr crypt 3 ,
+.Xr crypt 5
+.Sh AUTHORS
+.An Colin Percival
+designed scrypt, and wrote the original of this program's main part.
+.An Alexander Peslyak ,
+who is also Solar Designer, designed yescrypt and wrote its original.
+This is a port of parts of yescrypt 1.1.0, by
+.An Ryan Breen Aq Mt ryan@ryanbreen.com .
+.Sh CAVEATS
+Debian's
+.Xr crypt 3
+refuses a password of 512 bytes or more, and stops at a zero byte.
+This program takes all the bytes that it gets, up to its own limit.
+A program that sets passwords should refuse both, or nobody else can check
+the hash.
+.Sh SECURITY CONSIDERATIONS
+The program turns off its own core dumps, and wipes its buffers after use.
+It does not lock its memory, which the system may write to swap.
+Like yescrypt itself, it reads its tables at places that depend on the
+password, which another program on the same processor may be able to measure.
